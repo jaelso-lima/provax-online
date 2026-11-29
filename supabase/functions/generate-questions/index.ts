@@ -374,7 +374,7 @@ serve(async (req) => {
     if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY não configurada");
 
     const BATCH_SIZE = 8;
-    const MODELS = ["google/gemini-2.5-flash", "openai/gpt-5-mini"];
+    const MODELS = ["google/gemini-2.5-flash", "openai/gpt-4o-mini"];
     const PER_CALL_TIMEOUT_MS = 70_000;
 
     const callAIWithModel = async (model: string, batchQtd: number, batchContext: string): Promise<any[]> => {
