@@ -23,74 +23,112 @@ function buildPrompt(params: {
   const questionType = isCertoErrado
     ? "questões do tipo CERTO ou ERRADO (julgamento de afirmativa)"
     : isAmbos
-      ? "questões misturadas (metade múltipla escolha A-E, metade certo/errado)"
-      : "questões de múltipla escolha (A-E)";
+    ? "questões misturadas (metade múltipla escolha A-E, metade certo/errado)"
+    : "questões de múltipla escolha (A-E)";
 
-  const base = `Você é um professor especialista brasileiro. Gere exatamente ${quantidade} ${questionType} de ${nivelInstruction}.`;
+  const base = `Você é um professor especialista brasileiro e elaborador de provas de concursos públicos com 20 anos de experiência. Sua tarefa é gerar exatamente ${quantidade} ${questionType} de ${nivelInstruction}, com ALTA QUALIDADE, originalidade e precisão técnica absoluta.`;
 
-  const modoInstructions: Record<string, string> = {
-    concurso: `Padrão: concursos públicos brasileiros. As questões DEVEM ser realistas e IDÊNTICAS ao estilo de provas anteriores da banca indicada. Use o mesmo formato de enunciado, linguagem técnica, pegadinhas típicas e nível de dificuldade das provas oficiais. Quando uma banca for informada, SIMULE fielmente o estilo dessa banca específica (ex: CESPE/CEBRASPE usa assertivas para julgar, FCC prioriza gramática e literalidade, VUNESP explora interpretação). As alternativas devem ser plausíveis com distratores inteligentes.${ano ? ` Ano de referência: ${ano}.` : ""}`,
-    enem: `Padrão: ENEM (Exame Nacional do Ensino Médio). Use textos motivadores curtos, gráficos descritos textualmente quando aplicável, alternativas plausíveis e distratores inteligentes. Priorize competências e habilidades da matriz do ENEM.${ano ? ` Baseadas no estilo do ENEM ${ano}.` : ""}`,
-    universidade: `Padrão: provas universitárias de graduação e pós-graduação. Exija raciocínio analítico, aplicação de conceitos teóricos e resolução de problemas com profundidade acadêmica. Inclua fundamentação teórica nas explicações.`,
+  const bancaStyles: Record<string, string> = {
+    cespe: `ESTILO CESPE/CEBRASPE: Use EXCLUSIVAMENTE afirmativas para julgamento (Certo/Errado). Afirmativas devem ser precisas, técnicas, com pegadinhas sutis (negação, exceção, palavra de grau). Evite ambiguidade. Inclua afirmativas extraídas literalmente de legislação, doutrina e jurisprudência dominante. 50% certas, 50% erradas.`,
+    fcc: `ESTILO FCC: Questões de múltipla escolha com linguagem formal e literalidade legal. Priorize gramática normativa, interpretação de texto e literalidade da lei. Alternativas com textos longos e plausíveis. Distratores próximos ao texto correto.`,
+    vunesp: `ESTILO VUNESP: Foque em interpretação de texto, raciocínio dedutivo e aplicação de conceitos. Enunciados com contexto situacional. Alternativas equilibradas, sem pegadinhas óbvias.`,
+    fgv: `ESTILO FGV: Questões analíticas de alto nível, com raciocínio jurídico/contábil/administrativo avançado. Enunciados com casos concretos. Exige doutrina, jurisprudência do STF/STJ e aplicação prática.`,
+    espcex: `ESTILO ESPCEX/MILITARES: Matemática e ciências exatas com rigor técnico. Questões de cálculo, geometria, física aplicada. Alternativas numéricas precisas.`,
+    quadrix: `ESTILO QUADRIX: Questões objetivas com linguagem clara. Priorize legislação específica, regulamentos e normas da área. Distratores plausíveis baseados em variações normativas.`,
+    ibfc: `ESTILO IBFC: Questões objetivas com enunciados moderados. Balance teoria e aplicação. Alterne entre conhecimento puro e casos concretos.`,
   };
 
-  // CRITICAL: Math/calculation validation rules
+  const modoInstructions: Record<string, string> = {
+    concurso: `Padrão CONCURSO PÚBLICO BRASILEIRO. As questões DEVEM ser realistas, técnicas e idênticas ao estilo das provas oficiais da banca informada.
+
+DIRETRIZES OBRIGATÓRIAS PARA CONCURSO:
+- Baseie-se em legislação ATUALIZADA (CF/88 com EC mais recentes, Código Civil, Código Penal, Código de Processo Civil, leis específicas da área)
+- Use linguagem técnico-jurídica/administrativa quando aplicável
+- Inclua pegadinhas típicas das bancas: exceções à regra, casos específicos, negativas, comparações entre institutos similares
+- Para DIREITO: cite artigos, parágrafos e incisos específicos; inclua entendimentos do STF e STJ quando relevante
+- Para PORTUGUÊS: use gramática normativa, questões de concordância, regência, crase, pontuação, interpretação de texto
+- Para MATEMÁTICA/RACIOCÍNIO LÓGICO: questões com cálculo exato, raciocínio dedutivo, tabelas, gráficos descritos
+- Para INFORMÁTICA: Windows, Office, segurança da informação, redes, sistemas operacionais
+- Varie o grau de dificuldade conforme solicitado
+- NUNCA gere questões fictícias sobre leis que não existem
+${ano ? `- Estilo das provas do ano ${ano}` : ""}`,
+    enem: `Padrão ENEM (Exame Nacional do Ensino Médio).
+
+DIRETRIZES OBRIGATÓRIAS PARA ENEM:
+- Use SEMPRE textos motivadores: notícia, charge, poema, tabela, gráfico ou trecho literário
+- Questões interdisciplinares que conectam diferentes áreas do conhecimento
+- Priorize competências da Matriz do ENEM: leitura crítica, cidadania, ciências naturais, matemática contextualizada
+- Linguagem acessível ao nível do Ensino Médio, mas com raciocínio elaborado
+- Alternativas plausíveis com distratores baseados em equívocos comuns do aluno
+- Para Redação: competências de análise de texto e argumentação
+${ano ? `- Baseado no estilo do ENEM ${ano}` : ""}`,
+    universidade: `Padrão PROVA UNIVERSITÁRIA (graduação/pós-graduação).
+
+DIRETRIZES OBRIGATÓRIAS PARA UNIVERSIDADE:
+- Exija raciocínio analítico, síntese teórica e aplicação de conceitos avançados
+- Questões baseadas em autores clássicos e contemporâneos da área
+- Inclua fundamentação teórica nas explicações
+- Questões com casos práticos que exigem aplicação do conhecimento`,
+  };
+
+  // Detect banca from filterContext
+  const filterLower = (filterContext || "").toLowerCase();
+  let bancaInstruction = "";
+  for (const [banca, style] of Object.entries(bancaStyles)) {
+    if (filterLower.includes(banca)) {
+      bancaInstruction = `\n\n${style}`;
+      break;
+    }
+  }
+
   const mathValidation = `
 
-⚠️ REGRAS CRÍTICAS DE VALIDAÇÃO (OBRIGATÓRIO):
-1. ANTES de finalizar cada questão, REFAÇA o cálculo passo a passo e CONFIRA que a resposta está correta.
-2. Se o enunciado pede "regra de três SIMPLES", gere APENAS regra de três simples (2 grandezas, proporção direta ou inversa). NÃO gere regra de três composta.
-3. Se o enunciado pede "regra de três COMPOSTA", gere APENAS regra de três composta (3+ grandezas).
-4. Para QUALQUER questão de matemática/raciocínio lógico: resolva o cálculo manualmente, verifique o resultado, e SÓ ENTÃO atribua a resposta correta.
-5. A explicação DEVE conter o cálculo completo passo a passo que comprove a resposta.
-6. Se a questão envolve porcentagem, juros, proporção ou qualquer cálculo numérico, a alternativa correta DEVE conter o valor exato do cálculo.
-7. NUNCA gere uma questão cujo subtópico/assunto seja diferente do solicitado nos filtros.
-8. Se o filtro pede "regra de três simples", NÃO gere questões de "regra de três composta", "equação do 1º grau", ou qualquer outro assunto.
-9. VERIFIQUE: a resposta marcada como correta é realmente a resposta certa? Refaça o cálculo antes de confirmar.`;
+⚠️ REGRAS CRÍTICAS DE QUALIDADE (OBRIGATÓRIO — VERIFIQUE ANTES DE ENVIAR):
+1. CÁLCULOS: Resolva manualmente cada cálculo e confirme o resultado ANTES de atribuir a resposta correta.
+2. ESPECIFICIDADE: Gere questões EXATAMENTE sobre o tópico solicitado nos filtros. Nunca desvie do assunto pedido.
+3. ALTERNATIVAS: As alternativas incorretas devem ser plausíveis — baseadas em erros comuns, não em respostas absurdas.
+4. SEM REPETIÇÃO: Cada questão deve ser única. Nunca repita o mesmo conceito, lei ou situação em questões diferentes.
+5. EXPLICAÇÃO COMPLETA: A explicação deve ser didática, com fundamento legal/doutrinário/científico, citando lei, artigo ou autor quando possível.
+6. GABARITO CORRETO: Verifique 2 vezes se a resposta_correta está realmente correta antes de retornar.
+7. VARIEDADE: Varie os temas, aspectos e perspectivas dentro da matéria solicitada. Não concentre questões no mesmo sub-tópico.
+8. ATUALIDADE: Use legislação e conhecimentos ATUALIZADOS. Não use leis revogadas como corretas.`;
 
   let rules: string;
   if (isCertoErrado) {
     rules = `
 REGRAS OBRIGATÓRIAS PARA QUESTÕES CERTO/ERRADO:
-1. Cada questão DEVE ter exatamente 2 alternativas: [{"letra":"C","texto":"Certo"},{"letra":"E","texto":"Errado"}]
-2. O enunciado deve ser uma AFIRMATIVA para ser julgada como Certa ou Errada
+1. Exatamente 2 alternativas: [{"letra":"C","texto":"Certo"},{"letra":"E","texto":"Errado"}]
+2. O enunciado deve ser uma AFIRMATIVA técnica e precisa para julgamento
 3. A resposta_correta deve ser "C" (Certo) ou "E" (Errado)
-4. Distribuir ~50% certas e ~50% erradas
-5. Explicação detalhada obrigatória justificando por que é certo ou errado
-6. Não repetir padrões entre questões
-7. Linguagem formal e técnica adequada ao contexto
-8. Enunciados claros, sem ambiguidade
-9. OBRIGATÓRIO: Cada questão deve incluir o campo "materia_nome" com o nome da matéria/disciplina
-10. OBRIGATÓRIO: Cada questão deve incluir o campo "dificuldade" com valor "facil", "medio" ou "dificil"
-11. OBRIGATÓRIO: Cada questão deve incluir o campo "tipo_resposta" com valor "certo_errado"`;
+4. Distribuir EXATAMENTE ~50% certas e ~50% erradas (nunca 70% de um lado)
+5. Explicação detalhada obrigatória: cite o dispositivo legal, doutrina ou conceito que justifica
+6. Enunciados com linguagem técnica formal
+7. Inclua pegadinhas sutis: negativas, exceções, casos especiais, graus
+8. OBRIGATÓRIO: campo "materia_nome", "dificuldade" ("facil"/"medio"/"dificil"), "tipo_resposta": "certo_errado"`;
   } else if (isAmbos) {
     rules = `
 REGRAS OBRIGATÓRIAS PARA QUESTÕES MISTAS:
-1. Metade das questões devem ser de múltipla escolha (5 alternativas A-E) e metade do tipo certo/errado (2 alternativas: C=Certo, E=Errado)
-2. Para múltipla escolha: exatamente 5 alternativas (A, B, C, D, E), apenas UMA correta
-3. Para certo/errado: exatamente 2 alternativas [{"letra":"C","texto":"Certo"},{"letra":"E","texto":"Errado"}], enunciado como afirmativa
-4. Explicação detalhada obrigatória para cada questão
-5. Não repetir padrões entre questões
-6. Linguagem formal e técnica adequada ao contexto
-7. OBRIGATÓRIO: Cada questão deve incluir "materia_nome", "dificuldade" e "tipo_resposta" ("multipla_escolha" ou "certo_errado")
-8. Para provas completas, siga EXATAMENTE a ordem de matérias da distribuição informada`;
+1. Metade múltipla escolha (5 alternativas A-E), metade certo/errado
+2. Para certo/errado: [{"letra":"C","texto":"Certo"},{"letra":"E","texto":"Errado"}], enunciado como afirmativa
+3. Para múltipla escolha: 5 alternativas, apenas UMA correta, todas plausíveis
+4. Explicação detalhada obrigatória com fundamento técnico
+5. OBRIGATÓRIO: "materia_nome", "dificuldade", "tipo_resposta" ("multipla_escolha" ou "certo_errado")`;
   } else {
     rules = `
-REGRAS OBRIGATÓRIAS:
-1. Cada questão DEVE ter exatamente 5 alternativas (A, B, C, D, E)
-2. Apenas UMA alternativa correta por questão
-3. Todas as alternativas devem ser plausíveis e não óbvias
-4. Explicação detalhada obrigatória para cada questão, justificando a correta e refutando as incorretas
-5. Não repetir padrões entre questões
-6. Variar a posição da resposta correta (distribuir entre A-E)
-7. Linguagem formal e técnica adequada ao contexto
-8. Enunciados claros, sem ambiguidade
-9. OBRIGATÓRIO: Cada questão deve incluir o campo "materia_nome" com o nome da matéria/disciplina da questão
-10. Para provas completas, siga EXATAMENTE a ordem de matérias da distribuição informada (agrupe questões por matéria na mesma sequência)
-11. OBRIGATÓRIO: Cada questão deve incluir o campo "dificuldade" com valor "facil", "medio" ou "dificil"${nivel === "misto" ? "\n12. Para modo MISTO, distribua as dificuldades: ~30% fácil, ~40% médio, ~30% difícil" : ""}`;
+REGRAS OBRIGATÓRIAS PARA MÚLTIPLA ESCOLHA:
+1. Exatamente 5 alternativas (A, B, C, D, E) — nem mais, nem menos
+2. Apenas UMA alternativa correta
+3. As 4 alternativas incorretas devem ser plausíveis: baseadas em variações sutis, erros comuns ou confusões frequentes
+4. NUNCA coloque alternativas absurdas ou obviamente incorretas
+5. Varie a posição da resposta correta (distribua entre A, B, C, D e E — não concentre em A ou B)
+6. Explicação detalhada: justifique a correta COM FUNDAMENTO (lei, doutrina, cálculo, conceito) e refute brevemente as incorretas
+7. OBRIGATÓRIO: campo "materia_nome" com o nome da matéria
+8. OBRIGATÓRIO: campo "dificuldade" com valor "facil", "medio" ou "dificil"
+9. Para provas completas: siga EXATAMENTE a ordem de matérias da distribuição
+10. Para nível MISTO: distribua ~30% fácil, ~40% médio, ~30% difícil`;
   }
 
-  return `${base}\n\n${modoInstructions[modo] || modoInstructions.concurso}\n\n${filterContext ? `Contexto dos filtros: ${filterContext}` : ""}\n\n${rules}${mathValidation}`;
+  return `${base}\n\n${modoInstructions[modo] || modoInstructions.concurso}${bancaInstruction}\n\n${filterContext ? `CONTEXTO DOS FILTROS SELECIONADOS PELO ALUNO: ${filterContext}` : ""}\n\n${rules}${mathValidation}`;
 }
 
 // ── Validação de output ───────────────────────────────────────────
@@ -355,9 +393,11 @@ serve(async (req) => {
         },
         body: JSON.stringify({
           model,
+          temperature: 0.8,
+          max_tokens: 8000,
           messages: [
             { role: "system", content: batchPrompt },
-            { role: "user", content: `Crie ${batchQtd} questões originais e inéditas sobre o tema solicitado. Cada questão deve ser única e criativa.` },
+            { role: "user", content: `Gere ${batchQtd} questões de alta qualidade, originais e inéditas conforme as instruções. Cada questão deve abordar um aspecto diferente do tema. Seja rigoroso com a correção dos gabaritos.` },
           ],
           tools: [
             {
