@@ -328,35 +328,101 @@ serve(async (req) => {
       excludeContext = `\n\nIMPORTANTE: NÃO repita questões similares a estas já respondidas pelo aluno (primeiros 100 caracteres de cada):\n${excludeEnunciados.map((e, i) => `${i + 1}. "${e}"`).join("\n")}\n\nGere questões DIFERENTES e ORIGINAIS sobre o mesmo tema.`;
     }
 
-    // --- Buscar questões reais do banco (PDFs importados e questões oficiais) como referência ---
-    let referenceContext = "";
-    try {
-      let refQuery = supabase
-        .from("questoes")
-        .select("enunciado, alternativas, resposta_correta, explicacao, source")
-        .in("source", ["pdf_imported", "manual", "pdf_extraction"])
-        .eq("status_questao", "ativa")
-        .limit(8);
+    // --- BANCO DE QUESTÕES REAIS (prioridade sobre geração por IA) ---
+    // Inclui "pdf_import" (source usado pelo process-pdf) além dos formatos antigos.
+    // Prova completa usa distribuição por matéria, então continua 100% IA.
+    const REAL_SOURCES = ["pdf_import", "pdf_imported", "manual", "pdf_extraction"];
+    let realQuestoes: any[] = [];
+    let aiQtdNeeded = quantidade;
 
-      if (materia) refQuery = refQuery.eq("materia_id", materia);
-      else if (area) refQuery = refQuery.eq("area_id", area);
-      if (banca) refQuery = refQuery.eq("banca_id", banca);
-      if (topic) refQuery = refQuery.eq("topic_id", topic);
+    if (!provaCompleta) {
+      try {
+        let bankQuery = supabase
+          .from("questoes")
+          .select("id, enunciado, alternativas, resposta_correta, explicacao, dificuldade, materia_id, banca_id, state_id, area_id, source")
+          .in("source", REAL_SOURCES)
+          .in("status_questao", ["valida", "ativa", "pendente_revisao"])
+          .eq("modo", modo)
+          .limit(quantidade * 4);
 
-      const { data: refQuestoes } = await refQuery;
+        if (banca) bankQuery = bankQuery.eq("banca_id", banca);
+        if (state) bankQuery = bankQuery.eq("state_id", state);
+        if (area) bankQuery = bankQuery.eq("area_id", area);
+        if (materia) bankQuery = bankQuery.eq("materia_id", materia);
 
-      if (refQuestoes && refQuestoes.length > 0) {
-        const examples = refQuestoes.slice(0, 5).map((q: any, i: number) => {
-          const alts = Array.isArray(q.alternativas)
-            ? q.alternativas.map((a: any) => `${a.letra}) ${a.texto}`).join(" | ")
-            : "";
-          return `Exemplo ${i + 1}: "${q.enunciado?.slice(0, 200)}" [Alternativas: ${alts.slice(0, 300)}] [Resposta: ${q.resposta_correta}]`;
-        });
-        referenceContext = `\n\nREFERÊNCIA DE PROVAS ANTERIORES REAIS (use como base de estilo, dificuldade e formato — NÃO copie, mas SIGA O PADRÃO da banca):\n${examples.join("\n")}\n\nGere questões NO MESMO ESTILO e PADRÃO dessas provas anteriores, mas com conteúdo ORIGINAL e INÉDITO.`;
-        filterParts.push("Baseado em questões reais de provas anteriores da banca");
+        const { data: bankQuestoes, error: bankError } = await bankQuery;
+
+        if (!bankError && bankQuestoes && bankQuestoes.length > 0) {
+          const seen = new Set(excludeEnunciados.map((e) => e.slice(0, 100)));
+          const shuffled = bankQuestoes
+            .filter((q: any) => !seen.has(String(q.enunciado || "").slice(0, 100)))
+            .sort(() => Math.random() - 0.5);
+          const materiaNomeLabel = filterParts.find(p => p.startsWith("Matéria:"))?.replace("Matéria: ", "") || "Geral";
+
+          realQuestoes = shuffled.map((q: any) => {
+            let alternativas = q.alternativas;
+            if (typeof alternativas === "string") {
+              try { alternativas = JSON.parse(alternativas); } catch { alternativas = []; }
+            }
+            if (!Array.isArray(alternativas)) alternativas = [];
+            const isCertoErrado = alternativas.length === 2 &&
+              alternativas.some((a: any) => ["C", "E"].includes(String(a?.letra || "").toUpperCase()));
+            return {
+              enunciado: q.enunciado,
+              alternativas,
+              resposta_correta: q.resposta_correta || "A",
+              explicacao: q.explicacao || "Questão extraída de prova oficial.",
+              dificuldade: q.dificuldade || "medio",
+              materia_nome: materiaNomeLabel,
+              tipo_resposta: isCertoErrado ? "certo_errado" : "multipla_escolha",
+              source: "banco_real",
+            };
+          })
+            .filter((q: any) => q.enunciado && q.alternativas.length >= 2)
+            .filter((q: any) => tipoResposta === "ambos" || q.tipo_resposta === tipoResposta)
+            .slice(0, quantidade);
+
+          aiQtdNeeded = Math.max(0, quantidade - realQuestoes.length);
+          console.log(`Banco de questões: ${realQuestoes.length} reais encontradas, IA gerará ${aiQtdNeeded} adicionais`);
+        }
+      } catch (bankErr) {
+        console.warn("Erro ao buscar banco de questões:", bankErr);
       }
-    } catch (e) {
-      console.warn("Erro ao buscar questões de referência:", e);
+    }
+
+    // --- Referência de estilo para a IA (apenas se a IA ainda precisar gerar) ---
+    let referenceContext = "";
+    if (aiQtdNeeded > 0) {
+      try {
+        let refQuery = supabase
+          .from("questoes")
+          .select("enunciado, alternativas, resposta_correta, explicacao, source")
+          .in("source", REAL_SOURCES)
+          .in("status_questao", ["valida", "ativa"])
+          .limit(8);
+
+        if (materia) refQuery = refQuery.eq("materia_id", materia);
+        else if (area) refQuery = refQuery.eq("area_id", area);
+        if (banca) refQuery = refQuery.eq("banca_id", banca);
+        if (topic) refQuery = refQuery.eq("topic_id", topic);
+
+        const { data: refQuestoes } = await refQuery;
+
+        if (refQuestoes && refQuestoes.length > 0) {
+          const examples = refQuestoes.slice(0, 5).map((q: any, i: number) => {
+            let alts = q.alternativas;
+            if (typeof alts === "string") { try { alts = JSON.parse(alts); } catch { alts = []; } }
+            const altsStr = Array.isArray(alts)
+              ? alts.map((a: any) => `${a.letra}) ${a.texto}`).join(" | ")
+              : "";
+            return `Exemplo ${i + 1}: "${q.enunciado?.slice(0, 200)}" [Alternativas: ${altsStr.slice(0, 300)}] [Resposta: ${q.resposta_correta}]`;
+          });
+          referenceContext = `\n\nREFERÊNCIA DE PROVAS ANTERIORES REAIS (use como base de estilo, dificuldade e formato — NÃO copie, mas SIGA O PADRÃO da banca):\n${examples.join("\n")}\n\nGere questões NO MESMO ESTILO e PADRÃO dessas provas anteriores, mas com conteúdo ORIGINAL e INÉDITO.`;
+          filterParts.push("Baseado em questões reais de provas anteriores da banca");
+        }
+      } catch (e) {
+        console.warn("Erro ao buscar questões de referência:", e);
+      }
     }
 
     // --- Build prompt universal ---
@@ -368,6 +434,17 @@ serve(async (req) => {
       ano,
       tipoResposta,
     }) + excludeContext + referenceContext;
+
+    // Se temos questões reais suficientes, pular geração por IA
+    if (aiQtdNeeded === 0 && realQuestoes.length > 0) {
+      console.log("Questões reais suficientes, pulando geração por IA");
+      try {
+        await supabase.rpc("incrementar_uso_diario", { _user_id: userId, _quantidade: realQuestoes.length });
+      } catch (incErr) {
+        console.warn("Failed to increment daily usage:", incErr);
+      }
+      return new Response(JSON.stringify({ questoes: realQuestoes, source: "banco_real" }), { headers });
+    }
 
     // --- AI Gateway com tool calling ---
     const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
@@ -556,7 +633,7 @@ serve(async (req) => {
 
     // Fallback: no distribution parsed or non-prova-completa
     if (batches.length === 0) {
-      let remaining = quantidade;
+      let remaining = aiQtdNeeded;
       while (remaining > 0) {
         const batchQtd = Math.min(remaining, BATCH_SIZE);
         remaining -= batchQtd;
@@ -616,10 +693,15 @@ serve(async (req) => {
         .filter(r => r.missing > 0)
         .map(r => ({ qtd: r.missing, context: r.batch.context }));
       // For non-prova-completa, if we already have something useful, stop early
-      if (!provaCompleta && questoes.length >= Math.ceil(quantidade * 0.7)) break;
+      if (!provaCompleta && questoes.length >= Math.ceil(aiQtdNeeded * 0.7)) break;
     }
 
     console.log(`Generated ${questoes.length}/${quantidade} questions in ${Date.now() - startedAt}ms`);
+
+    // Combinar questões reais do banco com as geradas por IA
+    const aiCount = questoes.length;
+    questoes = [...realQuestoes, ...questoes].slice(0, quantidade);
+    console.log(`Total final: ${realQuestoes.length} reais + ${aiCount} IA = ${questoes.length} questões`);
 
     if (questoes.length === 0) {
       return errorResponse(lastError?.userMessage || "Erro ao gerar questões", lastError?.status || 500);
