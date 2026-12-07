@@ -2,9 +2,10 @@
  * SimuladoBlocoModal — Gera um simulado a partir de um bloco do cronograma
  * ou de uma matéria do edital, sempre na banca do edital quando disponível.
  *
- * Não altera o fluxo existente: reutiliza a edge function `generate-questions`
- * em modo `prova_completa` com distribuição customizada (mesma estratégia do
- * CustomProvaModal) e cria simulado/questoes/respostas no banco.
+ * Reutiliza a edge function `generate-questions` com distribuição customizada,
+ * priorizando questões reais do banco e usando IA somente para o que faltar.
+ * O modo `prova_completa` é mantido para preservar a quantidade de cada matéria;
+ * ele não força geração por IA quando o banco já tem questões suficientes.
  */
 import { useEffect, useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -127,26 +128,25 @@ export default function SimuladoBlocoModal({
           tipo_resposta: "multipla_escolha",
           banca: bancaId || undefined,
           provaCompleta: true,
+          usar_banco_real: true,
           distribuicao: distribuicaoPrompt,
           distribuicao_json: distribuicao,
         },
       });
       if (aiError) throw new Error(await extractEdgeError(aiError, "Erro ao gerar questões"));
-      if (!aiData?.questoes?.length) throw new Error("IA não retornou questões. Tente reduzir a quantidade.");
+      if (!aiData?.questoes?.length) throw new Error("Não foram encontradas questões reais nem geradas pela IA. Tente reduzir a quantidade.");
 
       const generated = aiData.questoes as Array<{
+        id?: string;
         enunciado: string;
         alternativas: { letra: string; texto: string }[];
         resposta_correta: string;
         explicacao?: string;
         materia_nome?: string;
+        source?: string;
       }>;
 
-      await supabase.rpc("incrementar_uso_diario", {
-        _user_id: user.id,
-        _quantidade: generated.length,
-      });
-
+      // O uso diário já é contabilizado uma única vez pela Edge Function.
       const { data: sim, error: sErr } = await supabase
         .from("simulados")
         .insert({
@@ -161,7 +161,8 @@ export default function SimuladoBlocoModal({
         .single();
       if (sErr) throw sErr;
 
-      const questoesInsert = generated.map((q) => ({
+      // Questões reais já possuem id e são vinculadas diretamente, sem duplicação.
+      const questoesInsert = generated.filter((q) => !q.id).map((q) => ({
         enunciado: q.enunciado,
         alternativas: q.alternativas as unknown,
         resposta_correta: q.resposta_correta,
@@ -171,24 +172,39 @@ export default function SimuladoBlocoModal({
         materia_nome: q.materia_nome || null,
         source: "ai_generated",
       }));
-      const { data: savedQuestoes, error: qErr } = await supabase
-        .from("questoes")
-        .insert(questoesInsert as never)
-        .select("id");
-      if (qErr) console.error("Erro ao salvar questões:", qErr);
+      let savedQuestoes: { id: string }[] = [];
+      if (questoesInsert.length > 0) {
+        const { data: savedData, error: qErr } = await supabase
+          .from("questoes")
+          .insert(questoesInsert as never)
+          .select("id");
+        if (qErr) console.error("Erro ao salvar questões:", qErr);
+        savedQuestoes = (savedData || []) as { id: string }[];
+      }
 
-      const respostasInsert = (savedQuestoes || []).map((sq) => ({
+      let novaIdx = 0;
+      const questoesComId = generated.map((q) => q.id ? q : { ...q, id: savedQuestoes[novaIdx++]?.id });
+      const respostasInsert = questoesComId.filter((q) => q.id).map((q) => ({
         simulado_id: sim.id,
-        questao_id: sq.id,
+        questao_id: q.id!,
         resposta_usuario: null,
         acertou: null,
         tempo_resposta: 0,
       }));
-      if (respostasInsert.length > 0) {
-        await supabase.from("respostas").insert(respostasInsert);
+      const { error: respErr } = respostasInsert.length > 0
+        ? await supabase.from("respostas").insert(respostasInsert)
+        : { error: null };
+      if (respostasInsert.length !== generated.length || respErr) {
+        console.error("Falha ao vincular questões ao simulado:", respErr);
+        await supabase.from("simulados").update({ status: "cancelado", finished_at: new Date().toISOString() }).eq("id", sim.id);
+        throw new Error("Não foi possível salvar as questões do simulado. Tente novamente.");
       }
 
-      toast({ title: `Simulado gerado! ${generated.length} questões.` });
+      const realCount = generated.filter((q) => q.source === "banco_real" || q.id && !questoesInsert.some((nq) => nq.enunciado === q.enunciado)).length;
+      toast({
+        title: `Simulado gerado! ${generated.length} questões.`,
+        description: realCount > 0 ? `${realCount} questões de provas reais; a IA completou apenas o restante.` : undefined,
+      });
       onOpenChange(false);
       navigate(`/simulado?modo=concurso&continuar=${sim.id}`);
     } catch (err: unknown) {

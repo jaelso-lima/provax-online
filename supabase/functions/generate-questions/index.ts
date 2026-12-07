@@ -328,18 +328,68 @@ serve(async (req) => {
       excludeContext = `\n\nIMPORTANTE: NÃO repita questões similares a estas já respondidas pelo aluno (primeiros 100 caracteres de cada):\n${excludeEnunciados.map((e, i) => `${i + 1}. "${e}"`).join("\n")}\n\nGere questões DIFERENTES e ORIGINAIS sobre o mesmo tema.`;
     }
 
+    // Distribuição por matéria, usada tanto pelo banco real quanto pelos lotes de IA.
+    type DistributionBlock = { qtd: number; subject: string; topics: string[] };
+    const distributionBlocks: DistributionBlock[] = [...distribuicaoJson];
+    if (distributionBlocks.length === 0 && distribuicao) {
+      const lines = distribuicao.split("\n");
+      let current: DistributionBlock | null = null;
+      for (const rawLine of lines) {
+        const line = rawLine.trimEnd();
+        const headMatch = line.match(/^\s*(\d+)\s+quest(?:ões|oes|ão|ao)\s+de\s+(.+)$/i);
+        if (headMatch) {
+          if (current) distributionBlocks.push(current);
+          current = { qtd: parseInt(headMatch[1]), subject: headMatch[2].trim(), topics: [] };
+          continue;
+        }
+        const topicMatch = line.match(/^\s*-\s+(.+)$/);
+        if (topicMatch && current) current.topics.push(topicMatch[1].trim());
+      }
+      if (current) distributionBlocks.push(current);
+    }
+
     // --- BANCO DE QUESTÕES REAIS (prioridade sobre geração por IA) ---
-    // Inclui "pdf_import" (source usado pelo process-pdf) além dos formatos antigos.
-    // Prova completa usa distribuição por matéria, então continua 100% IA.
+    // Em simulados por bloco, cada matéria/tópico tem sua própria cota de questões
+    // reais; a IA recebe somente a quantidade que faltar em cada bloco.
     const REAL_SOURCES = ["pdf_import", "pdf_imported", "manual", "pdf_extraction"];
+    const usarBancoRealNaProva = body.usar_banco_real === true || body.usarBancoReal === true;
+    const realCountsByBlock = new Map<number, number>();
     let realQuestoes: any[] = [];
     let aiQtdNeeded = quantidade;
+
+    const mapRealQuestions = (bankQuestoes: any[], defaultMateria: string, seen: Set<string>) => {
+      return bankQuestoes
+        .filter((q: any) => !seen.has(String(q.enunciado || "").trim().slice(0, 100)))
+        .sort(() => Math.random() - 0.5)
+        .map((q: any) => {
+          let alternativas = q.alternativas;
+          if (typeof alternativas === "string") {
+            try { alternativas = JSON.parse(alternativas); } catch { alternativas = []; }
+          }
+          if (!Array.isArray(alternativas)) alternativas = [];
+          const isCertoErrado = alternativas.length === 2 &&
+            alternativas.some((a: any) => ["C", "E"].includes(String(a?.letra || "").toUpperCase()));
+          return {
+            id: q.id,
+            enunciado: q.enunciado,
+            alternativas,
+            resposta_correta: q.resposta_correta || "A",
+            explicacao: q.explicacao || "Questão extraída de prova oficial.",
+            dificuldade: q.dificuldade || "medio",
+            materia_nome: q.materia_nome || defaultMateria,
+            tipo_resposta: isCertoErrado ? "certo_errado" : "multipla_escolha",
+            source: "banco_real",
+          };
+        })
+        .filter((q: any) => q.enunciado && q.alternativas.length >= 2)
+        .filter((q: any) => tipoResposta === "ambos" || q.tipo_resposta === tipoResposta);
+    };
 
     if (!provaCompleta) {
       try {
         let bankQuery = supabase
           .from("questoes")
-          .select("id, enunciado, alternativas, resposta_correta, explicacao, dificuldade, materia_id, banca_id, state_id, area_id, source")
+          .select("id, enunciado, alternativas, resposta_correta, explicacao, dificuldade, materia_id, materia_nome, banca_id, state_id, area_id, source")
           .in("source", REAL_SOURCES)
           .in("status_questao", ["valida", "ativa", "pendente_revisao"])
           .eq("modo", modo)
@@ -351,43 +401,74 @@ serve(async (req) => {
         if (materia) bankQuery = bankQuery.eq("materia_id", materia);
 
         const { data: bankQuestoes, error: bankError } = await bankQuery;
-
         if (!bankError && bankQuestoes && bankQuestoes.length > 0) {
-          const seen = new Set(excludeEnunciados.map((e) => e.slice(0, 100)));
-          const shuffled = bankQuestoes
-            .filter((q: any) => !seen.has(String(q.enunciado || "").slice(0, 100)))
-            .sort(() => Math.random() - 0.5);
+          const seen = new Set(excludeEnunciados.map((e) => e.trim().slice(0, 100)));
           const materiaNomeLabel = filterParts.find(p => p.startsWith("Matéria:"))?.replace("Matéria: ", "") || "Geral";
-
-          realQuestoes = shuffled.map((q: any) => {
-            let alternativas = q.alternativas;
-            if (typeof alternativas === "string") {
-              try { alternativas = JSON.parse(alternativas); } catch { alternativas = []; }
-            }
-            if (!Array.isArray(alternativas)) alternativas = [];
-            const isCertoErrado = alternativas.length === 2 &&
-              alternativas.some((a: any) => ["C", "E"].includes(String(a?.letra || "").toUpperCase()));
-            return {
-              enunciado: q.enunciado,
-              alternativas,
-              resposta_correta: q.resposta_correta || "A",
-              explicacao: q.explicacao || "Questão extraída de prova oficial.",
-              dificuldade: q.dificuldade || "medio",
-              materia_nome: materiaNomeLabel,
-              tipo_resposta: isCertoErrado ? "certo_errado" : "multipla_escolha",
-              source: "banco_real",
-            };
-          })
-            .filter((q: any) => q.enunciado && q.alternativas.length >= 2)
-            .filter((q: any) => tipoResposta === "ambos" || q.tipo_resposta === tipoResposta)
-            .slice(0, quantidade);
-
+          realQuestoes = mapRealQuestions(bankQuestoes, materiaNomeLabel, seen).slice(0, quantidade);
           aiQtdNeeded = Math.max(0, quantidade - realQuestoes.length);
           console.log(`Banco de questões: ${realQuestoes.length} reais encontradas, IA gerará ${aiQtdNeeded} adicionais`);
         }
       } catch (bankErr) {
         console.warn("Erro ao buscar banco de questões:", bankErr);
       }
+    } else if (usarBancoRealNaProva && distributionBlocks.length > 0) {
+      const seen = new Set(excludeEnunciados.map((e) => e.trim().slice(0, 100)));
+
+      for (let blockIndex = 0; blockIndex < distributionBlocks.length; blockIndex++) {
+        const block = distributionBlocks[blockIndex];
+        try {
+          const safeSubject = block.subject.replace(/[%_]/g, "").trim();
+          const { data: matchedMaterias } = await supabase
+            .from("materias")
+            .select("id, nome")
+            .ilike("nome", `%${safeSubject}%`)
+            .limit(5);
+          const materiaIds = (matchedMaterias || []).map((m: any) => m.id);
+
+          // Quando o bloco informa um tópico, questões sem correspondência de tópico
+          // não entram: isso preserva a restrição ao conteúdo do edital.
+          let topicIds: string[] = [];
+          if (block.topics.length > 0) {
+            const safeTopic = block.topics[0].replace(/[%_]/g, "").trim();
+            let topicQuery = supabase.from("topics").select("id, nome").ilike("nome", `%${safeTopic}%`).limit(10);
+            if (materiaIds.length === 1) topicQuery = topicQuery.eq("materia_id", materiaIds[0]);
+            const { data: matchedTopics } = await topicQuery;
+            topicIds = (matchedTopics || []).map((t: any) => t.id);
+            if (topicIds.length === 0) {
+              realCountsByBlock.set(blockIndex, 0);
+              console.log(`Banco real: sem tópico correspondente para ${block.subject} / ${block.topics[0]}; IA completará o bloco`);
+              continue;
+            }
+          }
+
+          let bankQuery = supabase
+            .from("questoes")
+            .select("id, enunciado, alternativas, resposta_correta, explicacao, dificuldade, materia_id, materia_nome, topic_id, banca_id, source")
+            .in("source", REAL_SOURCES)
+            .in("status_questao", ["valida", "ativa"])
+            .eq("modo", modo)
+            .limit(block.qtd * 4);
+
+          if (materiaIds.length === 1) bankQuery = bankQuery.eq("materia_id", materiaIds[0]);
+          else if (materiaIds.length > 1) bankQuery = bankQuery.in("materia_id", materiaIds);
+          else bankQuery = bankQuery.ilike("materia_nome", `%${safeSubject}%`);
+          if (topicIds.length > 0) bankQuery = bankQuery.in("topic_id", topicIds);
+          if (banca) bankQuery = bankQuery.eq("banca_id", banca);
+
+          const { data: bankQuestoes, error: bankError } = await bankQuery;
+          if (bankError) throw bankError;
+
+          const selected = mapRealQuestions(bankQuestoes || [], block.subject, seen).slice(0, block.qtd);
+          for (const q of selected) seen.add(String(q.enunciado || "").trim().slice(0, 100));
+          realCountsByBlock.set(blockIndex, selected.length);
+          realQuestoes.push(...selected);
+          console.log(`Banco real: ${selected.length}/${block.qtd} para ${block.subject}`);
+        } catch (blockError) {
+          realCountsByBlock.set(blockIndex, 0);
+          console.warn(`Erro ao buscar questões reais de ${block.subject}:`, blockError);
+        }
+      }
+      aiQtdNeeded = Math.max(0, quantidade - realQuestoes.length);
     }
 
     // --- Referência de estilo para a IA (apenas se a IA ainda precisar gerar) ---
@@ -581,44 +662,16 @@ serve(async (req) => {
     interface BatchJob { qtd: number; context: string; }
     const batches: BatchJob[] = [];
 
-    if (provaCompleta && (distribuicaoJson.length > 0 || distribuicao)) {
-      // Parse distribuicao text into per-subject blocks (subject + optional topics list).
-      // Format expected:
-      //   "10 questões de Português
-      //     Tópicos OBRIGATÓRIOS: ...
-      //     - topic1
-      //     - topic2"
-      // Blocks separated by blank lines.
+    if (provaCompleta && distributionBlocks.length > 0) {
       const baseFilter = filterParts.join(". ");
-      type Block = { qtd: number; subject: string; topics: string[] };
-      const blocks: Block[] = [...distribuicaoJson];
-
-      if (blocks.length === 0 && distribuicao) {
-        const lines = distribuicao.split("\n");
-        let current: Block | null = null;
-        for (const rawLine of lines) {
-          const line = rawLine.trimEnd();
-          const headMatch = line.match(/^\s*(\d+)\s+quest(?:ões|oes|ão|ao)\s+de\s+(.+)$/i);
-          if (headMatch) {
-            if (current) blocks.push(current);
-            current = { qtd: parseInt(headMatch[1]), subject: headMatch[2].trim(), topics: [] };
-            continue;
-          }
-          const topicMatch = line.match(/^\s*-\s+(.+)$/);
-          if (topicMatch && current) {
-            current.topics.push(topicMatch[1].trim());
-          }
-        }
-        if (current) blocks.push(current);
-      }
-
-      const parsedTotal = blocks.reduce((sum, block) => sum + block.qtd, 0);
+      const parsedTotal = distributionBlocks.reduce((sum, block) => sum + block.qtd, 0);
       if (parsedTotal > 0 && parsedTotal !== quantidade) {
         console.warn(`Distribuição soma ${parsedTotal}, quantidade solicitada ${quantidade}. Usando distribuição por matéria como fonte da verdade.`);
       }
 
-      for (const block of blocks) {
-        let remaining = block.qtd;
+      for (let blockIndex = 0; blockIndex < distributionBlocks.length; blockIndex++) {
+        const block = distributionBlocks[blockIndex];
+        let remaining = Math.max(0, block.qtd - (realCountsByBlock.get(blockIndex) || 0));
         while (remaining > 0) {
           const batchQtd = Math.min(remaining, BATCH_SIZE);
           remaining -= batchQtd;

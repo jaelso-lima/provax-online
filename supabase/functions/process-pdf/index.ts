@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { handleCors, validateOrigin, errorResponse, getResponseHeaders, corsHeaders } from "../_shared/security-headers.ts";
+import { parsePdfExtractionResponse } from "./json-repair.ts";
 
 async function pdfToBase64(supabase: any, storagePath: string): Promise<string> {
   const { data, error } = await supabase.storage
@@ -277,59 +278,18 @@ Se não conseguir identificar algum metadado, use null.`;
 
     let parsed;
     try {
-      let cleanContent = content
-        .replace(/```json\s*/gi, "")
-        .replace(/```\s*/g, "")
-        .trim();
-      
-      const startIdx = cleanContent.indexOf("{");
-      if (startIdx === -1) throw new Error("Nenhum JSON encontrado");
-      
-      let braceCount = 0;
-      let endIdx = -1;
-      for (let i = startIdx; i < cleanContent.length; i++) {
-        if (cleanContent[i] === "{") braceCount++;
-        else if (cleanContent[i] === "}") {
-          braceCount--;
-          if (braceCount === 0) { endIdx = i; break; }
-        }
+      const parseResult = parsePdfExtractionResponse(content);
+      parsed = parseResult.data;
+      if (parseResult.recovered) {
+        console.log(`JSON truncado/malformado reparado: ${parsed.questoes.length} questões completas recuperadas`);
       }
-      
-      if (endIdx === -1) throw new Error("JSON incompleto na resposta");
-      
-      let jsonStr = cleanContent.slice(startIdx, endIdx + 1);
-      
-      // Fix common JSON issues
-      jsonStr = jsonStr
-        .replace(/,\s*}/g, "}")
-        .replace(/,\s*]/g, "]")
-        .replace(/[\x00-\x1F\x7F]/g, (ch) => ch === "\n" || ch === "\r" || ch === "\t" ? ch : " ");
-      
-      parsed = JSON.parse(jsonStr);
+      console.log("Parse JSON OK, questões:", parsed.questoes.length);
     } catch (e) {
       console.error("Parse JSON falhou:", (e as Error).message);
       console.log("Primeiros 500 chars:", content.slice(0, 500));
-      
-      // Try a more aggressive cleanup
-      try {
-        const jsonMatch = content.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const aggressive = jsonMatch[0]
-            .replace(/,\s*}/g, "}")
-            .replace(/,\s*]/g, "]")
-            .replace(/[\x00-\x1F\x7F]/g, " ")
-            .replace(/\n/g, " ")
-            .replace(/\t/g, " ");
-          parsed = JSON.parse(aggressive);
-          console.log("Parse agressivo funcionou");
-        } else {
-          throw e;
-        }
-      } catch (_) {
-        await updateImportStatus(supabase, importId, "erro",
-          `Erro ao parsear JSON: ${(e as Error).message}. Tente reprocessar.`);
-        throw new Error("Erro ao parsear resposta da IA");
-      }
+      await updateImportStatus(supabase, importId, "erro",
+        `Erro ao parsear JSON: ${(e as Error).message}. Tente reprocessar.`);
+      throw new Error("Erro ao parsear resposta da IA");
     }
 
     const meta = parsed.metadata || {};
