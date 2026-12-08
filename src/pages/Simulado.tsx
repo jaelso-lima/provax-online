@@ -68,12 +68,14 @@ export default function Simulado() {
   const modo = searchParams.get("modo") || "concurso";
   const continuarId = searchParams.get("continuar");
   const autostart = searchParams.get("autostart") === "true";
+  const editalParam = searchParams.get("edital");
   const paramBancaNome = searchParams.get("banca_nome");
   const paramAreaNome = searchParams.get("area_nome");
   const paramNivel = searchParams.get("nivel");
   const paramEstado = searchParams.get("estado");
   const paramCadernoId = searchParams.get("caderno_id");
   const [autostartTriggered, setAutostartTriggered] = useState(false);
+  const [editalConfig, setEditalConfig] = useState<any>(null);
   const [tipoResposta, setTipoResposta] = useState("multipla_escolha");
 
   const [nivel, setNivel] = useState("");
@@ -269,6 +271,15 @@ export default function Simulado() {
     }
   }, [modo, continuarId]);
 
+  // Load edital config from sessionStorage
+  useEffect(() => {
+    if (editalParam !== "true") return;
+    try {
+      const raw = sessionStorage.getItem("edital_simulado_config");
+      if (raw) setEditalConfig(JSON.parse(raw));
+    } catch (e) { console.error("edital config parse error:", e); }
+  }, [editalParam]);
+
   // Auto-start: trigger generation once filters are set
   useEffect(() => {
     if (!autostart || autostartTriggered || !user || !profile) return;
@@ -277,6 +288,14 @@ export default function Simulado() {
       setTimeout(() => { setShowConfirm(true); }, 500);
     }
   }, [autostart, autostartTriggered, areaId, bancaId, bancas, areas, user, profile]);
+
+  // Edital auto-start: trigger when edital config is loaded
+  useEffect(() => {
+    if (editalParam !== "true" || !editalConfig || !user || !profile || autostartTriggered) return;
+    setAutostartTriggered(true);
+    setTipoMode("prova_completa");
+    setTimeout(() => setShowConfirm(true), 500);
+  }, [editalParam, editalConfig, user, profile, autostartTriggered]);
 
   // Cascading: área → matérias (concurso)
   useEffect(() => {
@@ -441,7 +460,20 @@ export default function Simulado() {
       }
       setSimuladoMeta(meta);
 
-      if (tipoMode === "prova_completa" && modo === "concurso") {
+      if (editalParam === "true" && editalConfig) {
+        const distribuicaoJson = editalConfig.distribuicao_json || [];
+        const totalQuestoes = editalConfig.total_questoes || distribuicaoJson.reduce((s: number, d: any) => s + (d.quantidade || 10), 0);
+        qtd = totalQuestoes;
+        const editalNome = editalConfig.cargo || editalConfig.edital_nome || "Simulado por Edital";
+        setSimuladoMeta({ area_nome: editalNome });
+        bodyPayload = {
+          ...bodyPayload,
+          quantidade: qtd,
+          provaCompleta: true,
+          usar_banco_real: true,
+          distribuicao_json: distribuicaoJson,
+        };
+      } else if (tipoMode === "prova_completa" && modo === "concurso") {
         const config = await getProvaCompletaConfig(bancaId, areaId, carreiraId || undefined);
         if (config.totalQuestoes === 0) {
           toast({ title: "Nenhuma distribuição encontrada", variant: "destructive" }); setLoading(false); return;
@@ -610,11 +642,12 @@ export default function Simulado() {
 
       // Increment daily usage (for missão/meta diária)
       // Mantém regra antiga do free para prova completa (não contabiliza nesse modo)
-      if (!isFreePlan || tipoMode !== "prova_completa") {
+      const isEditalMode = editalParam === "true" && editalConfig;
+      if (!isFreePlan || (tipoMode !== "prova_completa" && !isEditalMode)) {
         await supabase.rpc("incrementar_uso_diario", { _user_id: user!.id, _quantidade: generatedQuestoes.length });
       }
 
-      const simTipo = tipoMode === "prova_completa" ? "prova_completa" : "normal";
+      const simTipo = (tipoMode === "prova_completa" || isEditalMode) ? "prova_completa" : "normal";
       const { data: sim, error: sErr } = await supabase.from("simulados").insert({
         user_id: user!.id, tipo: simTipo, quantidade: generatedQuestoes.length, total_questoes: generatedQuestoes.length,
         carreira_id: carreiraId || null, materia_id: materiaId || null, banca_id: bancaId || null,
@@ -1020,7 +1053,7 @@ export default function Simulado() {
         )}
       </CardContent></Card>
     </main>
-    <Dialog open={showConfirm} onOpenChange={setShowConfirm}><DialogContent><DialogHeader><DialogTitle>Confirmar Simulado</DialogTitle><DialogDescription>{tipoMode === "prova_completa" ? "Será gerada uma prova completa com distribuição realista." : tipoMode === "disciplina" ? "Serão geradas 100 questões focadas na matéria selecionada. Você poderá responder conforme o limite do seu plano." : `Serão geradas ${quantidade} questões.`}</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setShowConfirm(false)}>Cancelar</Button><Button onClick={handleConfirmarGerar}>Confirmar</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={showConfirm} onOpenChange={setShowConfirm}><DialogContent><DialogHeader><DialogTitle>Confirmar Simulado</DialogTitle><DialogDescription>{editalParam === "true" && editalConfig ? `Será gerado um simulado com ${editalConfig.total_questoes || "todas as"} questões das matérias do edital${editalConfig.cargo ? ` (${editalConfig.cargo})` : ""}.` : tipoMode === "prova_completa" ? "Será gerada uma prova completa com distribuição realista." : tipoMode === "disciplina" ? "Serão geradas 100 questões focadas na matéria selecionada. Você poderá responder conforme o limite do seu plano." : `Serão geradas ${quantidade} questões.`}</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setShowConfirm(false)}>Cancelar</Button><Button onClick={handleConfirmarGerar}>Confirmar</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={showInsuficiente} onOpenChange={setShowInsuficiente}><DialogContent><DialogHeader><DialogTitle className="flex items-center gap-2"><AlertTriangle className="h-5 w-5 text-warning" />Limite diário atingido 🔥</DialogTitle><DialogDescription>Você chegou ao limite de {FREE_DAILY_LIMIT} questões grátis por dia. Alunos aprovados treinam todos os dias sem limite. Desbloqueie agora!</DialogDescription></DialogHeader><div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm text-center">💡 Com um plano pago você responde questões ilimitadas e acelera sua aprovação!</div><DialogFooter><Button variant="outline" onClick={() => setShowInsuficiente(false)}>Fechar</Button><Button variant="outline" onClick={() => { setShowInsuficiente(false); navigate("/comprar-moedas"); }}>Comprar Moedas</Button><Button onClick={() => { setShowInsuficiente(false); navigate("/planos"); }}>Desbloquear acesso</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={showConfirmSair} onOpenChange={setShowConfirmSair}><DialogContent><DialogHeader><DialogTitle>Sair do Simulado?</DialogTitle><DialogDescription>Seu progresso será salvo automaticamente. Você poderá continuar de onde parou no Dashboard.</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setShowConfirmSair(false)}>Continuar respondendo</Button><Button onClick={handleSairSalvando}>Salvar e sair</Button></DialogFooter></DialogContent></Dialog>
     <CustomProvaModal open={showCustomProva} onOpenChange={setShowCustomProva} modo={modo} />
