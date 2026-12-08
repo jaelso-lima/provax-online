@@ -292,6 +292,33 @@ export default function AnalisarEdital() {
     navigate(`/simulado?materia_nome=${encodeURIComponent(materiaNome)}`);
   };
 
+  const handleCriarSimuladoPorEdital = () => {
+    if (!activeAnalysis?.resultado?.materias?.length) {
+      toast({ title: "Sem matérias", description: "Nenhuma matéria encontrada no edital.", variant: "destructive" });
+      return;
+    }
+    const materias = activeAnalysis.resultado.materias as any[];
+    const distribuicaoJson = materias.map((m: any) => {
+      const rawQtd = m.quantidade_questoes ?? m.qtd_questoes ?? m.num_questoes;
+      const qtd = typeof rawQtd === "number" ? rawQtd : parseInt(String(rawQtd ?? ""), 10);
+      return {
+        quantidade: Number.isFinite(qtd) && qtd > 0 ? qtd : 10,
+        materia_nome: m.nome,
+        topicos: Array.isArray(m.conteudos_principais) ? m.conteudos_principais : [],
+      };
+    });
+    const totalQuestoes = distribuicaoJson.reduce((sum: number, d: any) => sum + d.quantidade, 0);
+    try {
+      sessionStorage.setItem("edital_simulado_config", JSON.stringify({
+        distribuicao_json: distribuicaoJson,
+        edital_nome: activeAnalysis.file_name,
+        cargo: activeAnalysis.cargo_selecionado || "",
+        total_questoes: totalQuestoes,
+      }));
+    } catch (e) { console.error("sessionStorage error:", e); }
+    navigate(`/simulado?modo=concurso&edital=true&autostart=true`);
+  };
+
   if (isFreePlan) {
     return (
       <div className="min-h-screen flex flex-col bg-background">
@@ -537,6 +564,7 @@ export default function AnalisarEdital() {
                 analysis={activeAnalysis}
                 onDelete={() => handleDelete(activeAnalysis.id)}
                 onNavigateSimulado={navigateToSimulado}
+                onCriarSimuladoPorEdital={handleCriarSimuladoPorEdital}
                 onNewAnalysis={() => { setActiveAnalysisId(null); setCurrentStep("upload"); setCarreiras([]); }}
               />
             ) : null}
@@ -664,11 +692,12 @@ function ProcessingProgress({ startedAt, status }: { startedAt: string; status: 
 
 /* ─── Result View ─── */
 function ResultView({
-  analysis, onDelete, onNavigateSimulado, onNewAnalysis,
+  analysis, onDelete, onNavigateSimulado, onCriarSimuladoPorEdital, onNewAnalysis,
 }: {
   analysis: EditalAnalysis;
   onDelete: () => void;
   onNavigateSimulado: (nome: string) => void;
+  onCriarSimuladoPorEdital?: () => void;
   onNewAnalysis: () => void;
 }) {
   const resultado = analysis.resultado as AnalysisResult;
@@ -694,6 +723,25 @@ function ResultView({
           </Badge>
         </CardContent>
       </Card>
+
+      {/* Simulado por Edital CTA */}
+      {onCriarSimuladoPorEdital && resultado?.materias?.length > 0 && (
+        <div className="rounded-lg border border-primary/30 bg-gradient-to-r from-primary/10 to-accent/5 p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="font-semibold text-sm">🎯 Simulado por Edital</p>
+            <p className="text-xs text-muted-foreground">
+              {resultado.materias.length} matérias · {resultado.materias.reduce((s: number, m: any) => {
+                const rawQtd = m.quantidade_questoes ?? m.qtd_questoes ?? m.num_questoes;
+                const qtd = typeof rawQtd === "number" ? rawQtd : parseInt(String(rawQtd ?? ""), 10);
+                return s + (Number.isFinite(qtd) && qtd > 0 ? qtd : 10);
+              }, 0)} questões estimadas
+            </p>
+          </div>
+          <Button size="sm" onClick={onCriarSimuladoPorEdital} className="gap-1.5 shrink-0">
+            <Play className="h-3.5 w-3.5" /> Criar Simulado
+          </Button>
+        </div>
+      )}
 
       {/* Tabs */}
       <Tabs defaultValue="raio-x" className="w-full">
